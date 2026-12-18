@@ -1,0 +1,95 @@
+"""Detecting the Unseen — standalone Kepler research implementation.
+
+A direct single-file edition of the validated combined implementation.
+Includes transit detection, statistical recovery, population inference, replay,
+source-hash audit and an optional checkpointed full run. A self-test requires
+no astronomical inputs; scientific replay requires the original frozen archive.
+See README.md for provenance, results, interpretation and contributions.
+
+Research direction and local runs: Imran Bellioum. Code, statistical analysis
+and manuscript development were substantially AI-assisted; review before release.
+No NASA affiliation, claim of detector superiority, or peer review is implied.
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import importlib.util
+import io
+import json
+import statistics
+import sys
+import time
+import tracemalloc
+import zipfile
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Callable, Literal, Sequence, TypeVar
+
+import numpy as np
+import pandas as pd
+from numpy.polynomial.legendre import leggauss
+from numpy.typing import ArrayLike, NDArray
+from scipy.interpolate import RectBivariateSpline, RegularGridInterpolator
+from scipy.ndimage import median_filter
+from scipy.optimize import minimize
+from scipy.signal import correlate
+from scipy.special import gammainc, gammaincinv, gammaln, logsumexp
+from scipy.stats import beta, mannwhitneyu
+
+# ============================================================================
+# 1. Transit-search primitives and preprocessing
+# ============================================================================
+
+DURATIONS: tuple[float, ...] = (0.08, 0.16, 0.24)
+INJECTION_PERIODS: tuple[float, ...] = (3.5, 7.5, 13.5)
+INJECTION_DEPTHS: tuple[float, ...] = (0.0003, 0.0008, 0.002)
+CONDITIONS: tuple[tuple[float, float], ...] = tuple(
+    (p, d) for p in INJECTION_PERIODS for d in INJECTION_DEPTHS
+)
+MAD_TO_SIGMA: float = 1.4826
+
+
+@dataclass(frozen=True)
+class Fit:
+    """Best-fit box transit parameters for a single light curve."""
+
+    score: float
+    period: float
+    epoch: float
+    duration: float
+    depth: float
+
+
+@dataclass(frozen=True)
+class PreprocessDiagnostics:
+    """Audit trail for light-curve cleaning and running-median detrending."""
+
+    n_input: int
+    n_removed_invalid: int
+    n_retained: int
+    baseline_days: float
+    median_cadence_days: float
+    window_points: int
+    n_segments_total: int
+    n_segments_kept: int
+
+
+def _curve(time: ArrayLike, flux: ArrayLike, *, sorted_time: bool = False, minimum: int = 1):
+    """Reject mismatched arrays, nonfinite observations and invalid time order."""
+    t, y = np.asarray(time, dtype=float), np.asarray(flux, dtype=float)
+    if t.ndim != 1 or t.shape != y.shape or len(t) < minimum:
+        raise ValueError("time and flux must be matching 1D arrays of sufficient length")
+    if not (np.isfinite(t).all() and np.isfinite(y).all()):
+        raise ValueError("nonfinite observations")
+    if sorted_time and np.any(np.diff(t) <= 0):
+        raise ValueError("timestamps must be strictly increasing")
+    return t, y
+
+
+def _positive(value: float, name: str) -> float:
+    if not np.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be finite and positive")
+    return float(value)
