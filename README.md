@@ -27,7 +27,6 @@ Methodology
 - Bayesian modelling: Poisson point-process likelihood, power-law population model, Gauss–Legendre quadrature and reliability imputation.
 The short-period detection experiment and longer-period population model use different selection domains.
 Running the code
-The complete implementation is in [detecting_the_unseen.py](detecting_the_unseen.py). Python 3.11 or 3.12 is recommended.
 python -m pip install numpy pandas scipy matplotlib
 python detecting_the_unseen.py self-test
 All six standalone engineering checks passed, covering planted-transit recovery, analytical integrals, calibration, bootstrap pairing and posterior sampling. These checks require no astronomical data.
